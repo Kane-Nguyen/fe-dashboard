@@ -1,103 +1,295 @@
-import Image from "next/image";
+"use client";
 
-export default function Home() {
+import { useEffect, useState } from "react";
+import {
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  Legend,
+} from "recharts";
+import { getMetricsCompare } from "@/lib/api";
+import html2canvas from "html2canvas";
+import { useRef } from "react";
+import { ChartColumn, Download } from "lucide-react";
+import { ImpactIcons } from "@/components/ImpactIcon";
+import { CheckboxFilter } from "@/components/CheckboxFilter";
+import { StatsRow } from "@/components/StatsRow";
+const formatDate = (date) => {
+  return date.toISOString().split("T")[0];
+};
+
+const getDateDaysAgo = (days) => {
+  const date = new Date();
+  date.setDate(date.getDate() - days);
+  return formatDate(date);
+};
+
+export default function DashboardPage() {
+  const chartRef = useRef(null);
+  const [showPOS, setShowPOS] = useState(true);
+  const [showEat, setShowEat] = useState(true);
+  const [showLabour, setShowLabour] = useState(true);
+
+  const [chartData, setChartData] = useState([]);
+  const [compare, setCompare] = useState(false);
+  const [start, setStart] = useState(getDateDaysAgo(7));
+  const [end, setEnd] = useState(formatDate(new Date()));
+
+  const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+  // Calculate impact for each day (both positive and negative)
+  const calculateImpact = (data) => {
+    return data.map((dayData) => {
+      const currentTotal =
+        (dayData.posCurrent || 0) + (dayData.eatCurrent || 0);
+      const previousTotal = (dayData.posPrev || 0) + (dayData.eatPrev || 0);
+
+      return {
+        ...dayData,
+        hasNegativeImpact:
+          previousTotal > currentTotal && previousTotal > 0 && currentTotal > 0,
+        hasPositiveImpact:
+          currentTotal > previousTotal && currentTotal > 0 && previousTotal > 0,
+      };
+    });
+  };
+  const handleExportPNG = async () => {
+    if (!chartRef.current) return;
+    const canvas = await html2canvas(chartRef.current);
+    const link = document.createElement("a");
+    link.download = "dashboard.png";
+    link.href = canvas.toDataURL("image/png");
+    link.click();
+  };
+  const transformData = (current, previous) => {
+    const grouped = {};
+
+    current.forEach((m) => {
+      const dateObj = new Date(m.date);
+      const dayIndex = dateObj.getDay(); // 0=Sun, 1=Mon, ..., 6=Sat
+      const day = days[dayIndex];
+
+      if (!grouped[day]) grouped[day] = { day };
+
+      const src = m.source.toLowerCase();
+      if (src === "pos")
+        grouped[day].posCurrent = (grouped[day].posCurrent || 0) + m.amount;
+      if (src === "eatclub" || src === "eat club")
+        grouped[day].eatCurrent = (grouped[day].eatCurrent || 0) + m.amount;
+      if (src === "labour")
+        grouped[day].labourCurrent =
+          (grouped[day].labourCurrent || 0) + m.amount;
+
+      // tính covers: chỉ cộng POS + EatClub
+      if (src === "pos" || src === "eatclub" || src === "eat club") {
+        grouped[day].coversCurrent =
+          (grouped[day].coversCurrent || 0) + (m.covers || 0);
+      }
+    });
+
+    previous.forEach((m) => {
+      const dateObj = new Date(m.date);
+      const dayIndex = dateObj.getDay();
+      const day = days[dayIndex];
+
+      if (!grouped[day]) grouped[day] = { day };
+
+      const src = m.source.toLowerCase();
+      if (src === "pos")
+        grouped[day].posPrev = (grouped[day].posPrev || 0) + m.amount;
+      if (src === "eatclub" || src === "eat club")
+        grouped[day].eatPrev = (grouped[day].eatPrev || 0) + m.amount;
+      if (src === "labour")
+        grouped[day].labourPrev = (grouped[day].labourPrev || 0) + m.amount;
+
+      // covers tuần trước
+      if (src === "pos" || src === "eatclub" || src === "eat club") {
+        grouped[day].coversPrev =
+          (grouped[day].coversPrev || 0) + (m.covers || 0);
+      }
+    });
+
+    const result = days.map((d) => grouped[d] || { day: d });
+
+    // Log Thursday specifically for debugging
+    const thuData = result.find((d) => d.day === "Thu");
+    console.log("🗓️ Thursday transformation result:", thuData);
+    if (!thuData) {
+      console.log("⚠️ No Thursday data found in transformation");
+    }
+
+    return result;
+  };
+
+  const fetchData = async () => {
+    if (!start || !end) return;
+    const res = await getMetricsCompare(start, end);
+    console.log("📊 Data fetched:", {
+      currentWeekCount: res.currentWeek.length,
+      previousWeekCount: res.previousWeek.length,
+    });
+
+    const transformedData = transformData(res.currentWeek, res.previousWeek);
+
+    // Check specifically for Thursday data
+    const thuData = transformedData.find((d) => d.day === "Thu");
+    console.log("🔍 Thursday data:", thuData);
+
+    const dataWithImpact = calculateImpact(transformedData);
+    setChartData(dataWithImpact);
+  };
+
+  // Component to render impact icons (both positive and negative)
+
+  // fetch when start or end changes
+  useEffect(() => {
+    fetchData();
+  }, [start, end]);
+  const totalCurrent = chartData.reduce(
+    (sum, d) => sum + (d.posCurrent + d.eatCurrent),
+    0
+  );
+  const totalPrev = chartData.reduce(
+    (sum, d) => sum + (d.posPrev + d.eatPrev),
+    0
+  );
+  const avgCurrent = totalCurrent / chartData.length || 0;
+  const avgPrev = totalPrev / chartData.length || 0;
+  const totalCoversCurrent = chartData.reduce(
+    (sum, d) => sum + (d.coversCurrent || 0),
+    0
+  );
+  const totalCoversPrev = chartData.reduce(
+    (sum, d) => sum + (d.coversPrev || 0),
+    0
+  );
+  const percentChange = (current, previous) => {
+    if (!previous || previous === 0) return "N/A";
+    return (((current - previous) / previous) * 100).toFixed(1);
+  };
+  console.log(chartData);
   return (
-    <div className="font-sans grid grid-rows-[20px_1fr_20px] items-center justify-items-center min-h-screen p-8 pb-20 gap-16 sm:p-20">
-      <main className="flex flex-col gap-[32px] row-start-2 items-center sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={180}
-          height={38}
-          priority
-        />
-        <ol className="font-mono list-inside list-decimal text-sm/6 text-center sm:text-left">
-          <li className="mb-2 tracking-[-.01em]">
-            Get started by editing{" "}
-            <code className="bg-black/[.05] dark:bg-white/[.06] font-mono font-semibold px-1 py-0.5 rounded">
-              src/app/page.js
-            </code>
-            .
-          </li>
-          <li className="tracking-[-.01em]">
-            Save and see your changes instantly.
-          </li>
-        </ol>
-
-        <div className="flex gap-4 items-center flex-col sm:flex-row">
-          <a
-            className="rounded-full border border-solid border-transparent transition-colors flex items-center justify-center bg-foreground text-background gap-2 hover:bg-[#383838] dark:hover:bg-[#ccc] font-medium text-sm sm:text-base h-10 sm:h-12 px-4 sm:px-5 sm:w-auto"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={20}
-              height={20}
+    <div className="bg-white min-h-screen p-16">
+      <div className="flex flex-col gap-4 mb-4">
+        {/* Header Row */}
+        <div className="flex flex-row justify-between items-center mb-4">
+          <h1 className="text-xl font-bold text-black flex-1">
+            This Week's Revenue Trend vs Previous Period
+          </h1>
+          <div className="flex gap-4 items-center flex-1 justify-center">
+            <CheckboxFilter
+              label="- POS Revenue"
+              checked={showPOS}
+              onChange={() => setShowPOS(!showPOS)}
             />
-            Deploy now
-          </a>
-          <a
-            className="rounded-full border border-solid border-black/[.08] dark:border-white/[.145] transition-colors flex items-center justify-center hover:bg-[#f2f2f2] dark:hover:bg-[#1a1a1a] hover:border-transparent font-medium text-sm sm:text-base h-10 sm:h-12 px-4 sm:px-5 w-full sm:w-auto md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Read our docs
-          </a>
+            <CheckboxFilter
+              label="- EatClub Revenue"
+              checked={showEat}
+              onChange={() => setShowEat(!showEat)}
+            />
+            <CheckboxFilter
+              label="- Labour Costs"
+              checked={showLabour}
+              onChange={() => setShowLabour(!showLabour)}
+            />
+          </div>
+          <div className="flex gap-4 flex-1 justify-end">
+            <button
+              onClick={() => setCompare(!compare)}
+              className={`px-4 py-2 rounded-4xl flex gap-2 items-center ${
+                compare
+                  ? "bg-yellow-400 text-black"
+                  : "bg-gray-800 text-white cursor-pointer"
+              }`}
+            >
+              <ChartColumn size={20} />
+              Compare to Previous
+            </button>
+            <button
+              onClick={handleExportPNG}
+              className="px-4 py-2 bg-gray-200 text-black rounded-4xl flex gap-2 items-center cursor-pointer"
+            >
+              <Download size={20} /> Export PNG
+            </button>
+          </div>
         </div>
-      </main>
-      <footer className="row-start-3 flex gap-[24px] flex-wrap items-center justify-center">
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/file.svg"
-            alt="File icon"
-            width={16}
-            height={16}
-          />
-          Learn
-        </a>
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/window.svg"
-            alt="Window icon"
-            width={16}
-            height={16}
-          />
-          Examples
-        </a>
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://nextjs.org?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/globe.svg"
-            alt="Globe icon"
-            width={16}
-            height={16}
-          />
-          Go to nextjs.org →
-        </a>
-      </footer>
+
+        {/* Stats Row */}
+        <StatsRow
+          totalCurrent={totalCurrent}
+          totalPrev={totalPrev}
+          avgCurrent={avgCurrent}
+          avgPrev={avgPrev}
+          totalCoversCurrent={totalCoversCurrent}
+          totalCoversPrev={totalCoversPrev}
+          compare={compare}
+        />
+      </div>
+      <div ref={chartRef} className="flex justify-center items-center">
+        <div className="relative flex justify-center">
+          <ImpactIcons chartData={chartData} compare={compare} />
+          <BarChart width={1400} height={500} data={chartData}>
+            <CartesianGrid strokeDasharray="3 3" />
+            <XAxis dataKey="day" />
+            <YAxis />
+            <Tooltip />
+            <Legend />
+
+            {compare && showPOS && (
+              <Bar
+                dataKey="posPrev"
+                stackId="prev"
+                fill="#6b6b6b"
+                name="POS (Prev)"
+              />
+            )}
+            {compare && showEat && (
+              <Bar
+                dataKey="eatPrev"
+                stackId="prev"
+                fill="#9b98f0"
+                name="EatClub (Prev)"
+              />
+            )}
+            {compare && showLabour && (
+              <Bar
+                dataKey="labourPrev"
+                stackId="labourPrev"
+                fill="#f0a07a"
+                name="Labour (Prev)"
+              />
+            )}
+
+            {showPOS && (
+              <Bar
+                dataKey="posCurrent"
+                stackId="current"
+                fill="#2a2a2a"
+                name="POS (Current)"
+              />
+            )}
+            {showEat && (
+              <Bar
+                dataKey="eatCurrent"
+                stackId="current"
+                fill="#5955e1"
+                name="EatClub (Current)"
+              />
+            )}
+            {showLabour && (
+              <Bar
+                dataKey="labourCurrent"
+                stackId="labourCurrent"
+                fill="#e05a2d"
+                name="Labour (Current)"
+              />
+            )}
+          </BarChart>
+        </div>
+      </div>
     </div>
   );
 }
